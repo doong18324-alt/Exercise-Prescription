@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>운동강도 계산기 | Karvonen Formula + RPE</title>
+<meta name="description" content="카보넨 공식 기반 운동강도 계산기 - 목표심박수 & RPE 연계 운동 처방">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Pretendard', 'Noto Sans KR', -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+
+  @keyframes heartbeat {
+    0%, 100% { transform: scale(1); }
+    14% { transform: scale(1.2); }
+    28% { transform: scale(1); }
+    42% { transform: scale(1.15); }
+    56% { transform: scale(1); }
+  }
+  @keyframes slideUp {
+    from { opacity: 0; transform: translateY(24px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes scaleIn {
+    from { opacity: 0; transform: scale(0.9); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  input[type=range] { -webkit-appearance: none; width: 100%; height: 8px; border-radius: 4px; outline: none; }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 28px; height: 28px; border-radius: 50%;
+    background: #fff; border: 3px solid #ee5a24; cursor: pointer;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.15);
+  }
+  .mode-btn { border: none; cursor: pointer; font-family: 'Pretendard'; transition: all 0.3s; }
+  .mode-btn:hover { transform: translateY(-1px); }
+  .calc-btn { border: none; cursor: pointer; font-family: 'Pretendard'; transition: all 0.25s; }
+  .calc-btn:hover { transform: translateY(-2px); box-shadow: 0 8px 25px rgba(0,0,0,0.15) !important; }
+  .calc-btn:active { transform: translateY(0); }
+  .rpe-card { border: none; cursor: pointer; font-family: 'Pretendard'; text-align: left; transition: all 0.25s cubic-bezier(.4,0,.2,1); }
+  .rpe-card:hover { transform: translateX(4px); }
+  .action-btn { border: none; cursor: pointer; font-family: 'Pretendard'; transition: all 0.2s; }
+  .action-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
+
+  /* ─── Print Styles ─── */
+  @media print {
+    body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    .no-print { display: none !important; }
+    .print-only { display: block !important; }
+    #root > div > div:first-child, #root > div > div:nth-child(2) { display: none !important; }
+    .prescription-print { 
+      break-inside: avoid; page-break-inside: avoid;
+      padding: 0 !important; margin: 0 !important;
+    }
+  }
+  .print-only { display: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+/* ═══════════ DATA ═══════════ */
+const RPE_DATA = [
+  { hr: 100, rpe: 20, feeling: "최대로 힘들다", desc: "탈진하기 전, 1분 이내", zone: "고강도" },
+  { hr: 90,  rpe: 19, feeling: "최대로 힘들다", desc: "극도로 힘듦, 1~2분 운동 가능", zone: "고강도" },
+  { hr: 80,  rpe: 17, feeling: "매우 힘들다",   desc: "5~10분 운동 가능, 대화 어려움", zone: "고강도" },
+  { hr: 70,  rpe: 15, feeling: "힘들다",        desc: "숨이 가쁨, 15~20분 운동 가능", zone: "고강도" },
+  { hr: 60,  rpe: 13, feeling: "약간 힘들다",   desc: "30~45분 운동 가능, 대화 가능", zone: "중강도" },
+  { hr: 50,  rpe: 11, feeling: "편하다",        desc: "호흡 약간 빨라짐, 1~2시간 가능", zone: "저강도" },
+];
+
+const ZONE_META = {
+  "고강도": { gradient: "linear-gradient(135deg, #ff6b6b, #ee5a24)", icon: "🔥", color: "#ee5a24", light: "#fff5f5", mid: "#ffcdd2" },
+  "중강도": { gradient: "linear-gradient(135deg, #51cf66, #2b8a3e)", icon: "💪", color: "#2b8a3e", light: "#f0fff4", mid: "#c8e6c9" },
+  "저강도": { gradient: "linear-gradient(135deg, #339af0, #1864ab)", icon: "🌿", color: "#1864ab", light: "#f0f7ff", mid: "#bbdefb" },
+};
+
+const EXERCISE_RECOMMEND = {
+  "고강도": {
+    exercises: ["고강도 인터벌 트레이닝 (HIIT)", "스프린트", "크로스핏", "언덕 달리기", "타바타 운동"],
+    frequency: "주 2~3회",
+    duration: "20~30분",
+    caution: "충분한 준비운동 필수, 심혈관 질환자 주의",
+  },
+  "중강도": {
+    exercises: ["조깅 / 러닝", "수영", "자전거 타기", "에어로빅", "등산"],
+    frequency: "주 3~5회",
+    duration: "30~60분",
+    caution: "점진적 운동량 증가 원칙 준수",
+  },
+  "저강도": {
+    exercises: ["걷기 / 파워 워킹", "스트레칭 / 요가", "가벼운 자전거", "태극권", "수중 걷기"],
+    frequency: "주 5~7회",
+    duration: "30~60분",
+    caution: "관절 보호에 유의, 고령자에게 적합",
+  },
+};
+
+/* ═══════════ UTILITIES ═══════════ */
+function HeartIcon({ size = 20, color = "#ee5a24", beating = false }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={color}
+      style={beating ? { animation: "heartbeat 1s ease-in-out infinite" } : {}}>
+      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+    </svg>
+  );
+}
+
+function AnimatedNumber({ value, suffix = "" }) {
+  const [display, setDisplay] = useState(0);
+  const ref = useRef(null);
+  useEffect(() => {
+    const start = display;
+    const diff = value - start;
+    const startTime = performance.now();
+    const animate = (now) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(elapsed / 600, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(Math.round(start + diff * eased));
+      if (progress < 1) ref.current = requestAnimationFrame(animate);
+    };
+    ref.current = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(ref.current);
+  }, [value]);
+  return <span>{display}{suffix}</span>;
+}
+
+function getToday() {
+  const d = new Date();
+  return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')}`;
+}
+
+/* ═══════════ PRESCRIPTION COMPONENT ═══════════ */
+function Prescription({ data, patientName, age, restHR, hrMax, hrReserve }) {
+  const zone = ZONE_META[data.zone];
+  const rec = EXERCISE_RECOMMEND[data.zone];
+  return (
+    <div className="prescription-print" style={{
+      background: "#fff", borderRadius: 20, border: "2px solid #ddd",
+      padding: 0, overflow: "hidden", maxWidth: 600, margin: "0 auto",
+    }}>
+      {/* Prescription Header */}
+      <div style={{
+        background: "linear-gradient(135deg, #1a1a2e, #2d2d5e)", color: "#fff",
+        padding: "28px 32px", position: "relative", overflow: "hidden",
+      }}>
+        <div style={{ position: "absolute", top: -30, right: -30, width: 120, height: 120, borderRadius: "50%", background: "rgba(255,255,255,0.04)" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: 3, opacity: 0.6, marginBottom: 6, textTransform: "uppercase" }}>Exercise Prescription</div>
+            <div style={{ fontSize: 24, fontWeight: 900, letterSpacing: -0.5 }}>운동 처방전</div>
+          </div>
+          <div style={{ textAlign: "right", fontSize: 12, opacity: 0.7, lineHeight: 1.8 }}>
+            <div>발행일: {getToday()}</div>
+            <div>카보넨 공식 기반</div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ padding: "24px 32px 32px" }}>
+        {/* Patient Info */}
+        <div style={{
+          display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 24,
+          padding: "16px 20px", borderRadius: 14, background: "#f8f9fc", border: "1px solid #eee",
+        }}>
+          <div>
+            <div style={{ fontSize: 11, color: "#999", fontWeight: 600, marginBottom: 4 }}>대상자</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{patientName || "미입력"}</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: "#999", fontWeight: 600, marginBottom: 4 }}>나이</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{age}세</div>
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: "#999", fontWeight: 600, marginBottom: 4 }}>안정시 심박수</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{restHR} bpm</div>
+          </div>
+        </div>
+
+        {/* Target HR */}
+        <div style={{
+          textAlign: "center", padding: "24px", borderRadius: 16, marginBottom: 20,
+          background: zone.light, border: `2px solid ${zone.color}33`,
+        }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: zone.color, marginBottom: 2 }}>{zone.icon} {data.zone} 운동</div>
+          <div style={{ fontSize: 13, color: "#888", marginBottom: 10 }}>
+            운동강도 {data.intensity}% | RPE {data.rpeMatch.rpe} ({data.rpeMatch.feeling})
+          </div>
+          <div style={{ fontSize: 48, fontWeight: 900, color: zone.color, lineHeight: 1 }}>
+            {data.thr} <span style={{ fontSize: 20, fontWeight: 600 }}>bpm</span>
+          </div>
+          <div style={{ fontSize: 14, color: "#666", marginTop: 8, fontWeight: 600 }}>
+            목표 심박수 범위: {data.thrLow} ~ {data.thrHigh} bpm
+          </div>
+        </div>
+
+        {/* Karvonen Steps */}
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#555", marginBottom: 10 }}>📐 산출 근거 (Karvonen Formula)</div>
+          <div style={{
+            padding: "14px 18px", borderRadius: 12, background: "#fafbfc", border: "1px solid #eee",
+            fontSize: 13, color: "#666", lineHeight: 2,
+          }}>
+            ① 최대심박수(HR<sub>max</sub>) = 220 - {age} = <strong>{hrMax} bpm</strong><br/>
+            ② 여유심박수(HRR) = {hrMax} - {restHR} = <strong>{hrReserve} bpm</strong><br/>
+            ③ 목표심박수(THR) = {restHR} + ({hrReserve} × {data.intensity/100}) = <strong style={{color: zone.color}}>{data.thr} bpm</strong>
+          </div>
+        </div>
+
+        {/* Exercise Details */}
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#555", marginBottom: 10 }}>🏃 운동 처방 내용</div>
+          <div style={{
+            display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10,
+          }}>
+            {[
+              { label: "운동 빈도", value: rec.frequency, icon: "📅" },
+              { label: "운동 시간", value: rec.duration, icon: "⏱" },
+            ].map((item, i) => (
+              <div key={i} style={{
+                padding: "14px 16px", borderRadius: 12, background: "#f8f9fc", border: "1px solid #eee",
+              }}>
+                <div style={{ fontSize: 11, color: "#999", marginBottom: 4 }}>{item.icon} {item.label}</div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{item.value}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Recommended Exercises */}
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#555", marginBottom: 10 }}>✅ 추천 운동 종목</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {rec.exercises.map((ex, i) => (
+              <span key={i} style={{
+                padding: "7px 14px", borderRadius: 8, fontSize: 13, fontWeight: 600,
+                background: zone.light, color: zone.color, border: `1px solid ${zone.color}22`,
+              }}>{ex}</span>
+            ))}
+          </div>
+        </div>
+
+        {/* Full HR Table */}
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#555", marginBottom: 10 }}>📊 전체 운동강도별 목표심박수</div>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: "#f5f6fa" }}>
+                {["강도", "RPE", "감정", "HR%", "목표심박수"].map((h, i) => (
+                  <th key={i} style={{ padding: "8px 10px", textAlign: i > 2 ? "center" : "left", fontWeight: 700, color: "#888", borderBottom: "2px solid #eee", fontSize: 11 }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {RPE_DATA.map((item, i) => {
+                const thr = Math.round(Number(restHR) + hrReserve * (item.hr / 100));
+                const z = ZONE_META[item.zone];
+                const isCurrent = item.rpe === data.rpeMatch.rpe;
+                return (
+                  <tr key={i} style={{ background: isCurrent ? z.light : "transparent", fontWeight: isCurrent ? 700 : 400 }}>
+                    <td style={{ padding: "8px 10px", borderBottom: "1px solid #f0f0f0", color: z.color, fontWeight: 700 }}>{item.zone}</td>
+                    <td style={{ padding: "8px 10px", borderBottom: "1px solid #f0f0f0" }}>{item.rpe}</td>
+                    <td style={{ padding: "8px 10px", borderBottom: "1px solid #f0f0f0" }}>{item.feeling}</td>
+                    <td style={{ padding: "8px 10px", borderBottom: "1px solid #f0f0f0", textAlign: "center" }}>{item.hr}%</td>
+                    <td style={{ padding: "8px 10px", borderBottom: "1px solid #f0f0f0", textAlign: "center", fontWeight: 800, color: isCurrent ? z.color : "#444" }}>{thr} bpm</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Caution */}
+        <div style={{
+          padding: "14px 18px", borderRadius: 12, background: "#fff8e1", border: "1px solid #ffe0b2",
+          fontSize: 12.5, color: "#8d6e00", lineHeight: 1.8, marginBottom: 16,
+        }}>
+          <strong>⚠️ 주의사항:</strong> {rec.caution}. 운동 중 흉통, 호흡곤란, 어지러움 등 이상 증상 발생 시 즉시 운동을 중단하고 전문의와 상담하십시오.
+        </div>
+
+        {/* Signature area */}
+        <div style={{
+          display: "flex", justifyContent: "space-between", alignItems: "flex-end",
+          paddingTop: 16, borderTop: "1px solid #eee",
+        }}>
+          <div style={{ fontSize: 11, color: "#bbb" }}>
+            광주보건대학교 AI스포츠테크연구센터<br/>Karvonen Formula + RPE 기반
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 11, color: "#999", marginBottom: 4 }}>처방자 서명</div>
+            <div style={{ borderBottom: "1px solid #ccc", width: 140, height: 1 }}></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+/* ═══════════ MAIN APP ═══════════ */
+function App() {
+  const [mode, setMode] = useState("hr");
+  const [age, setAge] = useState("");
+  const [restHR, setRestHR] = useState("");
+  const [patientName, setPatientName] = useState("");
+  const [selectedRPE, setSelectedRPE] = useState(null);
+  const [intensity, setIntensity] = useState(60);
+  const [showResult, setShowResult] = useState(false);
+  const [resultData, setResultData] = useState(null);
+  const [showPrescription, setShowPrescription] = useState(false);
+
+  const hrMax = age ? 220 - Number(age) : 0;
+  const hrReserve = hrMax && restHR ? hrMax - Number(restHR) : 0;
+  const canCalculateHR = age && restHR && Number(age) > 0 && Number(restHR) > 0;
+  const canCalculateRPE = age && restHR && selectedRPE !== null;
+
+  function calculateKarvonen(pct) { return Math.round(Number(restHR) + hrReserve * (pct / 100)); }
+  function getZone(pct) { return pct >= 70 ? "고강도" : pct >= 60 ? "중강도" : "저강도"; }
+  function matchRPE(pct) {
+    let closest = RPE_DATA[RPE_DATA.length - 1];
+    for (const r of RPE_DATA) { if (Math.abs(r.hr - pct) <= Math.abs(closest.hr - pct)) closest = r; }
+    return closest;
+  }
+
+  function handleCalculate() {
+    if (mode === "hr") {
+      const thr = calculateKarvonen(intensity);
+      setResultData({ thr, thrLow: calculateKarvonen(Math.max(intensity-5,50)), thrHigh: calculateKarvonen(Math.min(intensity+5,100)), zone: getZone(intensity), intensity, rpeMatch: matchRPE(intensity), mode: "hr" });
+    } else {
+      const item = RPE_DATA.find(r => r.rpe === selectedRPE);
+      const thr = calculateKarvonen(item.hr);
+      setResultData({ thr, thrLow: calculateKarvonen(Math.max(item.hr-5,50)), thrHigh: calculateKarvonen(Math.min(item.hr+5,100)), zone: item.zone, intensity: item.hr, rpeMatch: item, mode: "rpe" });
+    }
+    setShowResult(true);
+    setShowPrescription(false);
+  }
+
+  function handleReset() { setShowResult(false); setResultData(null); setShowPrescription(false); }
+
+  function handlePrint() {
+    setShowPrescription(true);
+    setTimeout(() => window.print(), 300);
+  }
+
+  function handleSavePDF() {
+    setShowPrescription(true);
+    setTimeout(() => {
+      alert("인쇄 대화상자에서 '대상'을 'PDF로 저장'으로 선택해주세요.");
+      window.print();
+    }, 300);
+  }
+
+  const S = styles;
+  const zone = resultData ? ZONE_META[resultData.zone] : null;
+
+  return (
+    <div style={S.root}>
+      {/* Background */}
+      <div style={{ position: "fixed", top: -120, right: -120, width: 400, height: 400, borderRadius: "50%", background: "radial-gradient(circle, rgba(255,107,107,0.06), transparent 70%)", pointerEvents: "none" }} />
+      <div style={{ position: "fixed", bottom: -80, left: -80, width: 350, height: 350, borderRadius: "50%", background: "radial-gradient(circle, rgba(51,154,240,0.06), transparent 70%)", pointerEvents: "none" }} />
+
+      {/* Header */}
+      <header className="no-print" style={S.header}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginBottom: 6 }}>
+          <HeartIcon size={28} beating={true} />
+          <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: 3, color: "#999", textTransform: "uppercase" }}>Karvonen Formula</span>
+        </div>
+        <h1 style={S.title}>운동강도 계산기</h1>
+        <p style={S.subtitle}>카보넨 공식 기반 · 목표심박수 & RPE 연계 · 운동 처방전 출력</p>
+      </header>
+
+      <div style={S.container}>
+
+      {/* ════ INPUT SCREEN ════ */}
+      {!showResult && (
+        <div className="no-print" style={{ animation: "fadeIn 0.4s ease" }}>
+          {/* Formula */}
+          <div style={S.formulaBox}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: "#666", marginBottom: 8 }}>📐 카보넨 공식 (Karvonen Formula)</div>
+            <div style={S.formulaText}>목표심박수 = (최대심박수 - 안정시심박수) × 운동강도(%) + 안정시심박수</div>
+            <div style={{ fontSize: 12, color: "#999", marginTop: 6 }}>THR = (HR<sub>max</sub> - HR<sub>rest</sub>) × %Intensity + HR<sub>rest</sub> &nbsp;|&nbsp; HR<sub>max</sub> = 220 - 나이</div>
+          </div>
+
+          {/* Inputs */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+              <div style={S.inputGroup}>
+                <label style={S.label}>대상자 이름</label>
+                <input type="text" placeholder="홍길동" value={patientName} onChange={e => setPatientName(e.target.value)} style={{...S.input, fontSize: 15}} />
+              </div>
+              <div style={S.inputGroup}>
+                <label style={S.label}>나이 (세)</label>
+                <input type="number" placeholder="65" value={age} onChange={e => setAge(e.target.value)} style={S.input} />
+                {age > 0 && <div style={S.inputHelper}>HR<sub>max</sub>: <strong>{hrMax} bpm</strong></div>}
+              </div>
+              <div style={S.inputGroup}>
+                <label style={S.label}>안정시 심박수</label>
+                <input type="number" placeholder="70" value={restHR} onChange={e => setRestHR(e.target.value)} style={S.input} />
+                {hrReserve > 0 && <div style={S.inputHelper}>HRR: <strong>{hrReserve} bpm</strong></div>}
+              </div>
+            </div>
+          </div>
+
+          {/* Mode Toggle */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={S.modeToggle}>
+              {[{ key: "hr", label: "심박수 기반", icon: "❤️" }, { key: "rpe", label: "주관적 감정 기반", icon: "🧠" }].map(m => (
+                <button key={m.key} className="mode-btn" onClick={() => { setMode(m.key); setSelectedRPE(null); }}
+                  style={{ ...S.modeBtn, ...(mode === m.key ? S.modeBtnActive : {}) }}>
+                  <span style={{ fontSize: 18 }}>{m.icon}</span><span>{m.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* HR Mode Slider */}
+          {mode === "hr" && (
+            <div style={{ marginBottom: 20, animation: "slideUp 0.35s ease" }}>
+              <div style={{ textAlign: "center", marginBottom: 20 }}>
+                <div style={{ fontSize: 14, color: "#888", marginBottom: 8 }}>원하는 운동강도를 선택하세요</div>
+                <div style={{ fontSize: 56, fontWeight: 900, letterSpacing: -3, color: ZONE_META[getZone(intensity)].color, lineHeight: 1 }}>
+                  {intensity}<span style={{ fontSize: 28, fontWeight: 600 }}>%</span>
+                </div>
+                <div style={{ display: "inline-block", marginTop: 8, padding: "4px 16px", borderRadius: 20, fontSize: 13, fontWeight: 700, background: ZONE_META[getZone(intensity)].light, color: ZONE_META[getZone(intensity)].color }}>
+                  {ZONE_META[getZone(intensity)].icon} {getZone(intensity)}
+                </div>
+              </div>
+              <div style={{ position: "relative", padding: "0 4px" }}>
+                <div style={{ position: "absolute", top: -24, width: "100%", display: "flex", justifyContent: "space-between", fontSize: 11, color: "#bbb", fontWeight: 600 }}>
+                  <span>50%</span><span>60%</span><span>70%</span><span>80%</span><span>90%</span><span>100%</span>
+                </div>
+                <input type="range" min={50} max={100} step={1} value={intensity} onChange={e => setIntensity(Number(e.target.value))}
+                  style={{ background: "linear-gradient(90deg, #339af0 0%, #51cf66 20%, #fcc419 50%, #ff6b6b 80%, #e03131 100%)" }} />
+              </div>
+              {canCalculateHR && (
+                <div style={S.previewBox}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 13, color: "#888" }}>예상 목표심박수</span>
+                    <span style={{ fontSize: 24, fontWeight: 800, color: "#333" }}>{calculateKarvonen(intensity)} bpm</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+                    <span style={{ fontSize: 13, color: "#888" }}>대응 RPE</span>
+                    <span style={{ fontSize: 16, fontWeight: 700, color: "#555" }}>RPE {matchRPE(intensity).rpe} — {matchRPE(intensity).feeling}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* RPE Mode Cards */}
+          {mode === "rpe" && (
+            <div style={{ marginBottom: 20, animation: "slideUp 0.35s ease" }}>
+              <div style={{ fontSize: 14, color: "#888", textAlign: "center", marginBottom: 16 }}>현재 느끼는 운동 자각도를 선택하세요</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {RPE_DATA.map((item, i) => {
+                  const sel = selectedRPE === item.rpe;
+                  const z = ZONE_META[item.zone];
+                  return (
+                    <button key={i} className="rpe-card" onClick={() => setSelectedRPE(item.rpe)} style={{
+                      display: "grid", gridTemplateColumns: "50px 1fr auto", alignItems: "center", gap: 14,
+                      padding: "14px 18px", borderRadius: 14, background: sel ? z.light : "#fff",
+                      border: `2px solid ${sel ? z.color : "#eee"}`, boxShadow: sel ? `0 4px 20px ${z.color}22` : "0 1px 3px rgba(0,0,0,0.04)",
+                    }}>
+                      <div style={{ width: 44, height: 44, borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", background: sel ? z.gradient : "#f5f5f5", color: sel ? "#fff" : "#999", fontWeight: 800, fontSize: 18, transition: "all 0.25s" }}>{item.rpe}</div>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 15, color: sel ? z.color : "#444", marginBottom: 2 }}>{item.feeling}</div>
+                        <div style={{ fontSize: 12.5, color: "#999" }}>{item.desc}</div>
+                      </div>
+                      <div style={{ fontSize: 12, fontWeight: 700, padding: "4px 12px", borderRadius: 8, background: sel ? z.mid : "#f0f0f0", color: sel ? z.color : "#aaa" }}>{item.hr}%</div>
+                    </button>
+                  );
+                })}
+              </div>
+              {canCalculateRPE && (
+                <div style={{ ...S.previewBox, marginTop: 16 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 13, color: "#888" }}>해당 강도의 목표심박수</span>
+                    <span style={{ fontSize: 24, fontWeight: 800, color: "#333" }}>{calculateKarvonen(RPE_DATA.find(r => r.rpe === selectedRPE).hr)} bpm</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Calculate Button */}
+          <button className="calc-btn" onClick={handleCalculate}
+            disabled={mode === "hr" ? !canCalculateHR : !canCalculateRPE}
+            style={{ ...S.calcBtn, opacity: (mode === "hr" ? canCalculateHR : canCalculateRPE) ? 1 : 0.4, cursor: (mode === "hr" ? canCalculateHR : canCalculateRPE) ? "pointer" : "not-allowed" }}>
+            <HeartIcon size={20} color="#fff" /> 운동강도 계산하기
+          </button>
+        </div>
+      )}
+
+      {/* ════ RESULT SCREEN ════ */}
+      {showResult && resultData && (
+        <div style={{ animation: "scaleIn 0.4s cubic-bezier(.4,0,.2,1)" }}>
+
+          {/* Hero */}
+          <div className="no-print" style={{
+            background: zone.gradient, borderRadius: 24, padding: "36px 28px", textAlign: "center",
+            color: "#fff", position: "relative", overflow: "hidden", marginBottom: 20,
+          }}>
+            <div style={{ position: "absolute", top: -50, right: -50, width: 160, height: 160, borderRadius: "50%", background: "rgba(255,255,255,0.08)" }} />
+            <div style={{ fontSize: 14, fontWeight: 600, opacity: 0.85, marginBottom: 4 }}>{zone.icon} {resultData.zone}</div>
+            <div style={{ fontSize: 13, opacity: 0.7, marginBottom: 16 }}>
+              {resultData.mode === "hr" ? `운동강도 ${resultData.intensity}%` : `RPE ${resultData.rpeMatch.rpe} — ${resultData.rpeMatch.feeling}`}
+            </div>
+            <div style={{ fontSize: 16, opacity: 0.8, marginBottom: 4 }}>목표 심박수</div>
+            <div style={{ fontSize: 64, fontWeight: 900, lineHeight: 1, letterSpacing: -3 }}>
+              <AnimatedNumber value={resultData.thr} /><span style={{ fontSize: 24, fontWeight: 600, marginLeft: 4 }}>bpm</span>
+            </div>
+            <div style={{ marginTop: 10, fontSize: 14, opacity: 0.75 }}>목표 범위: {resultData.thrLow} ~ {resultData.thrHigh} bpm</div>
+          </div>
+
+          {/* Stats */}
+          <div className="no-print" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 18 }}>
+            {[{ l: "나이", v: `${age}세` }, { l: "최대심박수", v: `${hrMax} bpm` }, { l: "여유심박수", v: `${hrReserve} bpm` }].map((s, i) => (
+              <div key={i} style={{ background: "#fff", borderRadius: 14, padding: "16px 12px", textAlign: "center", border: "1.5px solid #eef0f5" }}>
+                <div style={{ fontSize: 11, color: "#999", fontWeight: 600, marginBottom: 6 }}>{s.l}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: "#333" }}>{s.v}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Karvonen Steps */}
+          <div className="no-print" style={{ background: "#fff", borderRadius: 18, padding: 22, marginBottom: 18, border: "1.5px solid #eef0f5" }}>
+            <div style={{ fontSize: 14, fontWeight: 700, color: "#444", marginBottom: 14 }}>📐 카보넨 공식 계산 과정</div>
+            {[
+              { s: "1", t: `최대심박수 = 220 - ${age}`, r: `${hrMax} bpm` },
+              { s: "2", t: `여유심박수 = ${hrMax} - ${restHR}`, r: `${hrReserve} bpm` },
+              { s: "3", t: `목표심박수 = ${restHR} + (${hrReserve} × ${resultData.intensity/100})`, r: `${resultData.thr} bpm` },
+            ].map((step, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", borderRadius: 12, background: i === 2 ? zone.light : "#fafbfc", border: i === 2 ? `1.5px solid ${zone.color}33` : "1px solid #f0f0f0", marginBottom: 8 }}>
+                <div style={{ width: 28, height: 28, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", background: i === 2 ? zone.gradient : "#e9ecef", color: i === 2 ? "#fff" : "#999", fontSize: 13, fontWeight: 800, flexShrink: 0 }}>{step.s}</div>
+                <div style={{ flex: 1, fontSize: 13, color: "#666" }}>{step.t}</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: i === 2 ? zone.color : "#555", flexShrink: 0 }}>{step.r}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* RPE Match */}
+          <div className="no-print" style={{ background: "#fff", borderRadius: 18, padding: 22, marginBottom: 18, border: "1.5px solid #eef0f5" }}>
+            <div style={{ fontSize: 14, fontWeight: 700, color: "#444", marginBottom: 14 }}>🧠 대응 RPE (운동자각도)</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 16, padding: "14px 18px", borderRadius: 14, background: zone.light, border: `1.5px solid ${zone.color}33` }}>
+              <div style={{ width: 56, height: 56, borderRadius: 16, background: zone.gradient, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 24, fontWeight: 900, boxShadow: `0 4px 16px ${zone.color}33` }}>{resultData.rpeMatch.rpe}</div>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 17, color: zone.color, marginBottom: 2 }}>"{resultData.rpeMatch.feeling}"</div>
+                <div style={{ fontSize: 13, color: "#888" }}>{resultData.rpeMatch.desc}</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Recommended Exercises */}
+          <div className="no-print" style={{ background: "#fff", borderRadius: 18, padding: 22, marginBottom: 18, border: "1.5px solid #eef0f5" }}>
+            <div style={{ fontSize: 14, fontWeight: 700, color: "#444", marginBottom: 14 }}>🏃 추천 운동</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 14 }}>
+              <div style={{ padding: "12px 16px", borderRadius: 12, background: "#f8f9fc", border: "1px solid #eee" }}>
+                <div style={{ fontSize: 11, color: "#999", marginBottom: 4 }}>📅 운동 빈도</div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{EXERCISE_RECOMMEND[resultData.zone].frequency}</div>
+              </div>
+              <div style={{ padding: "12px 16px", borderRadius: 12, background: "#f8f9fc", border: "1px solid #eee" }}>
+                <div style={{ fontSize: 11, color: "#999", marginBottom: 4 }}>⏱ 운동 시간</div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#333" }}>{EXERCISE_RECOMMEND[resultData.zone].duration}</div>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {EXERCISE_RECOMMEND[resultData.zone].exercises.map((r, i) => (
+                <div key={i} style={{ padding: "8px 16px", borderRadius: 10, background: zone.light, border: `1px solid ${zone.color}22`, fontSize: 13, fontWeight: 600, color: zone.color }}>{r}</div>
+              ))}
+            </div>
+          </div>
+
+          {/* ─── ACTION BUTTONS ─── */}
+          <div className="no-print" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 14 }}>
+            <button className="action-btn" onClick={handlePrint} style={{
+              padding: "16px", borderRadius: 14, background: "linear-gradient(135deg, #228be6, #1864ab)",
+              color: "#fff", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+              boxShadow: "0 4px 16px rgba(24,100,171,0.25)",
+            }}>🖨️ 처방전 인쇄</button>
+            <button className="action-btn" onClick={handleSavePDF} style={{
+              padding: "16px", borderRadius: 14, background: "linear-gradient(135deg, #40c057, #2b8a3e)",
+              color: "#fff", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+              boxShadow: "0 4px 16px rgba(43,138,62,0.25)",
+            }}>📄 PDF 저장</button>
+          </div>
+
+          <button className="calc-btn no-print" onClick={handleReset} style={{ ...S.calcBtn, background: "linear-gradient(135deg, #495057, #343a40)" }}>
+            ↩ 다시 계산하기
+          </button>
+
+          {/* ─── PRESCRIPTION (Print & Always rendered for print) ─── */}
+          <div style={{ marginTop: showPrescription ? 30 : 0 }} className={showPrescription ? "" : "print-only"}>
+            {(showPrescription || true) && (
+              <div>
+                {showPrescription && <div className="no-print" style={{ fontSize: 14, fontWeight: 700, color: "#444", marginBottom: 14, textAlign: "center" }}>📋 운동 처방전 미리보기</div>}
+                <Prescription data={resultData} patientName={patientName} age={age} restHR={restHR} hrMax={hrMax} hrReserve={hrReserve} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
+      <footer className="no-print" style={S.footer}>운동강도 계산기 · Karvonen Formula + RPE | 광주보건대학교 AI스포츠테크연구센터</footer>
+    </div>
+  );
+}
+
+/* ═══════════ STYLES ═══════════ */
+const styles = {
+  root: { minHeight: "100vh", background: "linear-gradient(165deg, #f8f9ff 0%, #fff5f5 30%, #f0faf4 60%, #f5f8ff 100%)", fontFamily: "'Pretendard', 'Noto Sans KR', -apple-system, sans-serif", display: "flex", flexDirection: "column", alignItems: "center", padding: "0 0 40px" },
+  header: { textAlign: "center", padding: "40px 20px 28px" },
+  title: { fontSize: 34, fontWeight: 900, color: "#1a1a2e", letterSpacing: -1.5, lineHeight: 1.2, margin: "4px 0" },
+  subtitle: { fontSize: 14, color: "#999", fontWeight: 400, marginTop: 6 },
+  container: { width: "100%", maxWidth: 560, padding: "0 20px" },
+  formulaBox: { background: "rgba(255,255,255,0.8)", backdropFilter: "blur(10px)", borderRadius: 16, padding: "18px 20px", marginBottom: 20, border: "1.5px solid #e8eaf0" },
+  formulaText: { fontSize: 14, fontWeight: 700, color: "#444", padding: "10px 16px", borderRadius: 10, background: "linear-gradient(135deg, #fff8e1, #fff3e0)", border: "1px solid #ffe0b2", lineHeight: 1.6 },
+  inputGroup: { display: "flex", flexDirection: "column", gap: 6 },
+  label: { fontSize: 13, fontWeight: 700, color: "#555" },
+  input: { padding: "14px 16px", borderRadius: 14, border: "2px solid #e8eaf0", fontSize: 18, fontWeight: 700, fontFamily: "'Pretendard'", color: "#333", background: "#fff", outline: "none", width: "100%" },
+  inputHelper: { fontSize: 12, color: "#888", paddingLeft: 4 },
+  modeToggle: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, background: "#f1f3f7", borderRadius: 16, padding: 6 },
+  modeBtn: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "14px 8px", borderRadius: 12, background: "transparent", color: "#888", fontSize: 14, fontWeight: 600 },
+  modeBtnActive: { background: "#fff", color: "#333", boxShadow: "0 2px 10px rgba(0,0,0,0.08)" },
+  previewBox: { background: "rgba(255,255,255,0.9)", borderRadius: 14, padding: "16px 20px", marginTop: 20, border: "1.5px solid #e8eaf0" },
+  calcBtn: { width: "100%", padding: "18px", borderRadius: 16, background: "linear-gradient(135deg, #ff6b6b, #ee5a24)", color: "#fff", fontSize: 17, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, boxShadow: "0 4px 20px rgba(238,90,36,0.25)", marginTop: 8, border: "none", cursor: "pointer", fontFamily: "'Pretendard'" },
+  footer: { marginTop: 40, fontSize: 12, color: "#bbb", textAlign: "center", padding: "0 20px" },
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
